@@ -1,0 +1,137 @@
+version: '3.8'
+
+services:
+  # PostgreSQL Database
+  postgres:
+    image: postgres:15-alpine
+    container_name: salonelang-postgres
+    environment:
+      POSTGRES_USER: salonelang
+      POSTGRES_PASSWORD: salonelang_password
+      POSTGRES_DB: salonelang
+    ports:
+      - "5432:5432"
+    volumes:
+      - postgres_data:/var/lib/postgresql/data
+    networks:
+      - salonelang-network
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U salonelang"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+
+  # MongoDB for language corpus
+  mongodb:
+    image: mongo:7
+    container_name: salonelang-mongodb
+    environment:
+      MONGO_INITDB_ROOT_USERNAME: salonelang
+      MONGO_INITDB_ROOT_PASSWORD: salonelang_password
+      MONGO_INITDB_DATABASE: salonelang
+    ports:
+      - "27017:27017"
+    volumes:
+      - mongodb_data:/data/db
+    networks:
+      - salonelang-network
+    healthcheck:
+      test: echo 'db.runCommand("ping").ok' | mongosh localhost:27017/test --quiet
+      interval: 10s
+      timeout: 5s
+      retries: 5
+
+  # Backend FastAPI Application
+  backend:
+    build:
+      context: ./backend
+      dockerfile: Dockerfile
+    container_name: salonelang-backend
+    environment:
+      - DATABASE_URL=postgresql://salonelang:salonelang_password@postgres:5432/salonelang
+      - MONGODB_URL=mongodb://salonelang:salonelang_password@mongodb:27017/salonelang
+      - JWT_SECRET_KEY=your-secret-key-change-in-production
+      - API_HOST=0.0.0.0
+      - API_PORT=8000
+      - DEBUG=True
+      - DEVICE=cpu
+    ports:
+      - "8000:8000"
+    volumes:
+      - ./backend:/app
+      - model_cache:/app/models
+    depends_on:
+      postgres:
+        condition: service_healthy
+      mongodb:
+        condition: service_healthy
+    networks:
+      - salonelang-network
+    healthcheck:
+      test: ["CMD", "curl", "-f", "http://localhost:8000/health"]
+      interval: 30s
+      timeout: 10s
+      retries: 3
+    restart: unless-stopped
+
+  # Frontend React Application
+  frontend:
+    build:
+      context: ./frontend
+      dockerfile: Dockerfile
+    container_name: salonelang-frontend
+    environment:
+      - VITE_API_URL=http://localhost:8000
+    ports:
+      - "3000:3000"
+    volumes:
+      - ./frontend:/app
+      - /app/node_modules
+    depends_on:
+      - backend
+    networks:
+      - salonelang-network
+    restart: unless-stopped
+
+  # Redis for caching (optional)
+  redis:
+    image: redis:7-alpine
+    container_name: salonelang-redis
+    ports:
+      - "6379:6379"
+    volumes:
+      - redis_data:/data
+    networks:
+      - salonelang-network
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+
+  # Nginx Reverse Proxy (for production)
+  nginx:
+    image: nginx:alpine
+    container_name: salonelang-nginx
+    ports:
+      - "80:80"
+      - "443:443"
+    volumes:
+      - ./nginx/nginx.conf:/etc/nginx/nginx.conf:ro
+      - ./nginx/ssl:/etc/nginx/ssl:ro
+    depends_on:
+      - backend
+      - frontend
+    networks:
+      - salonelang-network
+    restart: unless-stopped
+
+networks:
+  salonelang-network:
+    driver: bridge
+
+volumes:
+  postgres_data:
+  mongodb_data:
+  redis_data:
+  model_cache:
